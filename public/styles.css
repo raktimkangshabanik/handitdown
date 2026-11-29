@@ -241,3 +241,32 @@ h1, h2, h3, h4, .font-editorial {
   position: relative;
   animation: fadeIn 0.2s ease-out;
 }
+
+/* Mobile Responsive Overrides (<= 768px) - Desktop UI/UX remains unchanged */
+@media (max-width: 768px) {
+  html, body {
+    overflow-x: hidden;
+    font-size: 14px;
+  }
+
+  img, video {
+    max-width: 100%;
+    height: auto;
+  }
+
+  .btn-primary,
+  .btn-secondary {
+    padding: 0.625rem 1rem;
+    font-size: 0.875rem;
+  }
+
+  .modal-overlay {
+    padding: 0.5rem;
+    align-items: flex-end;
+  }
+
+  .modal-content {
+    max-height: 92vh;
+    border-radius: var(--radius-md);
+  }
+}
