@@ -111,6 +111,90 @@ function saveData(data) {
 
 let db = loadData();
 
+// Supabase PostgREST helper (uses built-in https, no extra dependencies)
+function supabaseRequest(method, table, query = '', body = null) {
+  return new Promise((resolve, reject) => {
+    const supabaseUrl = process.env.SUPABASE_URL;
+    const supabaseKey = process.env.SUPABASE_KEY;
+    if (!supabaseUrl || !supabaseKey) {
+      return resolve(null);
+    }
+
+    const parsed = new URL(supabaseUrl);
+    const reqPath = `/rest/v1/${table}${query ? `?${query}` : ''}`;
+    const payload = body ? JSON.stringify(body) : null;
+
+    const headers = {
+      'apikey': supabaseKey,
+      'Authorization': `Bearer ${supabaseKey}`,
+      'Content-Type': 'application/json',
+      'Prefer': 'return=representation'
+    };
+    if (payload) {
+      headers['Content-Length'] = Buffer.byteLength(payload);
+    }
+
+    const req = https.request(
+      {
+        hostname: parsed.hostname,
+        port: parsed.port || 443,
+        path: reqPath,
+        method,
+        headers
+      },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk) => { data += chunk; });
+        res.on('end', () => {
+          if (res.statusCode >= 200 && res.statusCode < 300) {
+            try {
+              resolve(data ? JSON.parse(data) : []);
+            } catch {
+              resolve([]);
+            }
+          } else {
+            reject(new Error(`Supabase ${method} ${table} failed (${res.statusCode}): ${data}`));
+          }
+        });
+      }
+    );
+
+    req.on('error', reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
+}
+
+async function syncFromSupabase() {
+  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_KEY) return;
+  try {
+    const [profiles, listings, orders, reviews] = await Promise.all([
+      supabaseRequest('GET', 'profiles', 'select=*').catch(() => null),
+      supabaseRequest('GET', 'listings', 'select=*&order=created_at.desc').catch(() => null),
+      supabaseRequest('GET', 'orders', 'select=*&order=created_at.desc').catch(() => null),
+      supabaseRequest('GET', 'reviews', 'select=*&order=created_at.desc').catch(() => null)
+    ]);
+
+    if (Array.isArray(profiles) && profiles.length > 0) {
+      db.supabaseProfiles = profiles;
+    }
+    if (Array.isArray(listings) && listings.length > 0) {
+      db.supabaseListings = listings;
+    }
+    if (Array.isArray(orders) && orders.length > 0) {
+      db.supabaseOrders = orders;
+    }
+    if (Array.isArray(reviews) && reviews.length > 0) {
+      db.supabaseReviews = reviews;
+    }
+    console.log('Synced with Supabase tables');
+  } catch (err) {
+    console.warn('Supabase startup sync skipped:', err.message);
+  }
+}
+
+syncFromSupabase();
+
 // SSE (Server-Sent Events) clients
 const sseClients = new Set();
 
@@ -323,6 +407,27 @@ const server = http.createServer(async (req, res) => {
     db.listings.unshift(newListing);
     saveData(db);
     broadcastEvent('NEW_LISTING', newListing);
+
+    // Persist to Supabase listings table (non-blocking)
+    supabaseRequest('POST', 'listings', '', {
+      owner_id: newListing.ownerId,
+      title: newListing.title,
+      description: newListing.description,
+      category: newListing.category,
+      listing_type: newListing.type === 'Buy' ? 'sell' : 'rent',
+      price: newListing.price,
+      rent_unit: 'semester',
+      security_deposit: newListing.deposit,
+      condition: ['like_new', 'good', 'fair'].includes(String(newListing.condition).toLowerCase())
+        ? String(newListing.condition).toLowerCase()
+        : 'good',
+      handover_points: [newListing.campusHandoverSpot],
+      media: [
+        ...(newListing.image ? [{ type: 'image', url: newListing.image }] : []),
+        ...(newListing.video ? [{ type: 'video', url: newListing.video }] : [])
+      ],
+      status: 'available'
+    }).catch((err) => console.warn('Supabase listing insert skipped:', err.message));
 
     res.writeHead(201, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(newListing));
