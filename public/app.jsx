@@ -338,6 +338,10 @@ function App() {
   const [selectedListing, setSelectedListing] = useState(null);
   const [isListModalOpen, setIsListModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState(null);
+  const [wishlistAlerts, setWishlistAlerts] = useState([]);
+  const [wishlistOnly, setWishlistOnly] = useState(false);
+  const [isAlertsModalOpen, setIsAlertsModalOpen] = useState(false);
+  const [safeChatContext, setSafeChatContext] = useState(null);
 
   // Floating AI Assistant: CampusBot State (Accessible from ANY screen)
   const [isCampusBotOpen, setIsCampusBotOpen] = useState(false);
@@ -551,6 +555,7 @@ function App() {
         setReservations(data.reservations || []);
         setHandoverSpots(data.handoverSpots || []);
         setReviews(data.reviews || []);
+        setWishlistAlerts(data.wishlistAlerts || []);
 
         if (!currentUser && !localStorage.getItem(STUDENT_STORAGE_KEY)) {
           const defaultDemo = (data.users && data.users[0]) || {
@@ -865,9 +870,66 @@ function App() {
     }
   };
 
+  // Toggle Wishlist on a listing
+  const handleToggleWishlist = async (item) => {
+    try {
+      const res = await fetch('/api/alerts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUser ? (currentUser.studentId || currentUser.id) : 'CSE-2026-1042',
+          listingId: item.id,
+          title: item.title,
+          category: item.category,
+          targetSemester: item.targetSemester
+        })
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setWishlistAlerts(json.alerts || []);
+        showToast(json.wishlisted ? `Saved "${item.title}" to Wishlist & Alerts` : `Removed "${item.title}" from Wishlist`);
+      }
+    } catch (e) {
+      showToast('Could not update wishlist.');
+    }
+  };
+
+  // Subscribe to Semester-End Alert
+  const handleCreateSemesterAlert = async (alertPayload) => {
+    try {
+      const res = await fetch('/api/alerts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: currentUser ? (currentUser.studentId || currentUser.id) : 'CSE-2026-1042',
+          ...alertPayload
+        })
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setWishlistAlerts(json.alerts || []);
+        showToast('Semester-End Alert active! We will notify you when seniors free up matching gear.');
+      }
+    } catch (e) {
+      showToast('Could not save alert.');
+    }
+  };
+
+  const wishlistedIds = useMemo(() => {
+    const uid = currentUser ? (currentUser.studentId || currentUser.id) : 'CSE-2026-1042';
+    return new Set(
+      wishlistAlerts
+        .filter(a => a.listingId && (!a.userId || a.userId === uid))
+        .map(a => a.listingId)
+    );
+  }, [wishlistAlerts, currentUser]);
+
   // Filtered & Sorted Listings
   const filteredListings = useMemo(() => {
     return listings.filter(item => {
+      if (wishlistOnly && !wishlistedIds.has(item.id)) {
+        return false;
+      }
       // Category Filter (Books, Drawing/Lab Gear, Electronics)
       if (selectedCategory !== 'All' && item.category !== selectedCategory) {
         return false;
@@ -893,6 +955,9 @@ function App() {
       }
       return true;
     }).sort((a, b) => {
+      if ((b.isBoosted ? 1 : 0) !== (a.isBoosted ? 1 : 0)) {
+        return (b.isBoosted ? 1 : 0) - (a.isBoosted ? 1 : 0);
+      }
       if (sortBy === 'lowest') return (a.rentalFee || a.price) - (b.rentalFee || b.price);
       if (sortBy === 'mrp') return b.originalPrice - a.originalPrice;
       if (sortBy === 'savings') {
@@ -902,7 +967,7 @@ function App() {
       }
       return new Date(b.createdAt) - new Date(a.createdAt);
     });
-  }, [listings, selectedCategory, selectedSemester, selectedDealType, searchQuery, sortBy]);
+  }, [listings, selectedCategory, selectedSemester, selectedDealType, searchQuery, sortBy, wishlistOnly, wishlistedIds]);
 
   return (
     <div className="min-h-screen bg-[#FAF8F5] text-[#141416] flex flex-col font-body">
@@ -1190,6 +1255,13 @@ function App() {
           onDealAction={handleDealAction}
           onTopUpWallet={handleTopUpWallet}
           onBrowse={() => navigateTo('/marketplace')}
+          onOpenSafeChat={(res) => setSafeChatContext({
+            contextId: res.id,
+            orderId: res.id,
+            title: res.listingTitle,
+            peerName: res.lenderName
+          })}
+          showToast={showToast}
         />
       )}
 
@@ -1231,8 +1303,20 @@ function App() {
                   </p>
                 </div>
 
-                {/* Right Header: "List an Item" Action Button */}
-                <div className="flex items-center gap-3">
+                {/* Right Header: Wishlist & Alerts + "List an Item" Action Button */}
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsAlertsModalOpen(true)}
+                    className="btn-secondary !text-xs !py-3 !px-4 flex items-center gap-2"
+                  >
+                    <span>🔔 Wishlist & Alerts</span>
+                    {wishlistAlerts.length > 0 && (
+                      <span className="badge-pill bg-[#FF5A1F] text-white text-[10px] font-bold">
+                        {wishlistAlerts.length}
+                      </span>
+                    )}
+                  </button>
                   <button 
                     onClick={() => setIsListModalOpen(true)}
                     className="btn-primary !text-xs !py-3 !px-5 shadow-sm flex items-center gap-2"
@@ -1341,10 +1425,23 @@ function App() {
                       </select>
                     </div>
 
+                    {/* Wishlist Toggle Filter */}
+                    <button
+                      type="button"
+                      onClick={() => setWishlistOnly(w => !w)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-all ${
+                        wishlistOnly
+                          ? 'bg-[#FF5A1F] text-white border-[#FF5A1F]'
+                          : 'bg-white text-[#5E5D59] border-[#E8E5DF] hover:border-[#FF5A1F]'
+                      }`}
+                    >
+                      {wishlistOnly ? '♥ Wishlisted' : '♡ Wishlist'} ({wishlistedIds.size})
+                    </button>
+
                     {/* Reset Button */}
-                    {(selectedCategory !== 'All' || selectedSemester !== 'All' || selectedDealType !== 'All' || searchQuery) && (
+                    {(selectedCategory !== 'All' || selectedSemester !== 'All' || selectedDealType !== 'All' || searchQuery || wishlistOnly) && (
                       <button 
-                        onClick={() => { setSelectedCategory('All'); setSelectedSemester('All'); setSelectedDealType('All'); setSearchQuery(''); }}
+                        onClick={() => { setSelectedCategory('All'); setSelectedSemester('All'); setSelectedDealType('All'); setSearchQuery(''); setWishlistOnly(false); }}
                         className="text-xs text-[#FF5A1F] hover:underline font-semibold px-1"
                       >
                         Reset Filters
@@ -1396,6 +1493,8 @@ function App() {
                     <MarketplaceItemCard 
                       key={item.id} 
                       item={item} 
+                      isWishlisted={wishlistedIds.has(item.id)}
+                      onToggleWishlist={() => handleToggleWishlist(item)}
                       onAddToCart={(mode) => handleAddToCart(item, mode)}
                       onViewDetails={() => setSelectedListing(item)}
                     />
@@ -1450,11 +1549,62 @@ function App() {
         <ItemDetailModal 
           item={selectedListing} 
           currentUser={currentUser}
+          isWishlisted={wishlistedIds.has(selectedListing.id)}
+          onToggleWishlist={() => handleToggleWishlist(selectedListing)}
+          onOpenSafeChat={() => {
+            const item = selectedListing;
+            setSelectedListing(null);
+            setSafeChatContext({
+              contextId: `listing-${item.id}`,
+              orderId: null,
+              title: item.title,
+              peerName: item.ownerName
+            });
+          }}
           onClose={() => setSelectedListing(null)}
           onAddToCart={(mode) => {
             handleAddToCart(selectedListing, mode);
             setSelectedListing(null);
           }}
+        />
+      )}
+
+      {/* ====================================================================
+          MODAL: WISHLIST & SEMESTER-END ALERTS
+          ==================================================================== */}
+      {isAlertsModalOpen && (
+        <AlertsModal
+          alerts={wishlistAlerts}
+          listings={listings}
+          currentUser={currentUser}
+          onCreateAlert={handleCreateSemesterAlert}
+          onRemoveAlert={async (id) => {
+            const res = await fetch('/api/alerts', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'remove', id })
+            });
+            if (res.ok) {
+              const json = await res.json();
+              setWishlistAlerts(json.alerts || []);
+            }
+          }}
+          onSelectListing={(item) => {
+            setIsAlertsModalOpen(false);
+            setSelectedListing(item);
+          }}
+          onClose={() => setIsAlertsModalOpen(false)}
+        />
+      )}
+
+      {/* ====================================================================
+          MODAL: AI SAFE CHAT (Detects contact-sharing & scam patterns)
+          ==================================================================== */}
+      {safeChatContext && (
+        <SafeChatModal
+          context={safeChatContext}
+          currentUser={currentUser}
+          onClose={() => setSafeChatContext(null)}
         />
       )}
 
@@ -1560,7 +1710,7 @@ function App() {
 // Shows realistic original MRP, Rent Option (capped <= 50% MRP), Buy Option,
 // 50% Fair Cap badge, and Add to Cart options
 // ==========================================================================
-function MarketplaceItemCard({ item, onAddToCart, onViewDetails }) {
+function MarketplaceItemCard({ item, isWishlisted, onToggleWishlist, onAddToCart, onViewDetails }) {
   const originalMRP = item.originalPrice || 500;
   const maxRentCap = Math.floor(originalMRP * 0.5);
   const rentalFee = item.rentalFee || item.price || 180;
@@ -1587,6 +1737,11 @@ function MarketplaceItemCard({ item, onAddToCart, onViewDetails }) {
 
           {/* Badges Overlay */}
           <div className="absolute top-3 left-3 flex flex-wrap gap-1.5">
+            {item.isBoosted && (
+              <span className="badge-pill bg-[#FF5A1F] text-white text-[10px] font-bold shadow-sm">
+                ⚡ Boosted
+              </span>
+            )}
             <span className="badge-pill bg-[#141416] text-white text-[10px] font-bold">
               {item.category}
             </span>
@@ -1601,10 +1756,24 @@ function MarketplaceItemCard({ item, onAddToCart, onViewDetails }) {
             )}
           </div>
 
-          <div className="absolute top-3 right-3">
+          <div className="absolute top-3 right-3 flex items-center gap-1.5">
             <span className="badge-pill bg-white/95 backdrop-blur-sm text-[#141416] border border-[#E8E5DF] text-[10px] font-semibold">
               {item.condition}
             </span>
+            {onToggleWishlist && (
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); onToggleWishlist(); }}
+                title={isWishlisted ? 'Remove from Wishlist' : 'Save to Wishlist'}
+                className={`w-7 h-7 rounded-full border flex items-center justify-center text-xs transition-all shadow-sm ${
+                  isWishlisted
+                    ? 'bg-[#FF5A1F] text-white border-[#FF5A1F]'
+                    : 'bg-white/95 text-[#141416] border-[#E8E5DF] hover:border-[#FF5A1F]'
+                }`}
+              >
+                {isWishlisted ? '♥' : '♡'}
+              </button>
+            )}
           </div>
 
           {/* Original MRP & Savings Banner */}
@@ -2003,6 +2172,9 @@ function ListItemModal({ currentUser, handoverSpots, onClose, onSubmit }) {
   const [condition, setCondition] = useState('Excellent');
   const [handoverSpot, setHandoverSpot] = useState(handoverSpots[0] || 'Central Campus Library - North Portico');
   const [description, setDescription] = useState('');
+  const [isBoosted, setIsBoosted] = useState(false);
+  const [aiCoach, setAiCoach] = useState(null);
+  const [aiCoachLoading, setAiCoachLoading] = useState(false);
 
   // Picture / Photo state for sellers (Integrated with Supabase Storage)
   const [itemImage, setItemImage] = useState(''); // Base64 data URL or external URL
@@ -2234,6 +2406,37 @@ function ListItemModal({ currentUser, handoverSpots, onClose, onSubmit }) {
     'Books': 'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&w=600&q=80'
   };
 
+  const runAiPriceCoach = async () => {
+    setAiCoachLoading(true);
+    try {
+      const res = await fetch('/api/ai/price-coach', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title,
+          filename: imageFileName,
+          category,
+          originalMRP,
+          condition,
+          hasImage: Boolean(itemImage),
+          hasVideo: Boolean(itemVideo)
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setAiCoach(data);
+        if (!title.trim() && data.suggestedTitle) setTitle(data.suggestedTitle);
+        if (data.suggestedCategory) setCategory(data.suggestedCategory);
+        if (data.suggestedSemester) setTargetSemester(String(data.suggestedSemester));
+        if (data.suggestedMRP && !originalMRP) setOriginalMRP(String(data.suggestedMRP));
+      }
+    } catch (err) {
+      console.warn('AI Price Coach error:', err);
+    } finally {
+      setAiCoachLoading(false);
+    }
+  };
+
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!title.trim()) {
@@ -2261,6 +2464,7 @@ function ListItemModal({ currentUser, handoverSpots, onClose, onSubmit }) {
       condition,
       campusHandoverSpot: handoverSpot,
       description: description || 'Verified college equipment in fine shape with 50% fair rental rule verified.',
+      isBoosted,
       image: finalImage,
       video: itemVideo || null
     });
@@ -2283,6 +2487,52 @@ function ListItemModal({ currentUser, handoverSpots, onClose, onSubmit }) {
 
         {/* Modal Form */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
+
+          {/* AI Price Coach & Photo-to-Listing */}
+          <div className="p-3.5 rounded-xl bg-[#FFF5F0] border border-[#FFD4C2] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="text-xs font-bold text-[#141416]">✨ AI Price Coach & Auto-Fill</span>
+                <p className="text-[11px] text-[#5E5D59]">Get average market price, quick-rent/sale price & tips to sell sooner.</p>
+              </div>
+              <button
+                type="button"
+                onClick={runAiPriceCoach}
+                disabled={aiCoachLoading}
+                className="btn-outline-accent !text-xs !py-1.5 !px-3 shrink-0"
+              >
+                {aiCoachLoading ? 'Analyzing...' : 'Run AI Coach'}
+              </button>
+            </div>
+            {aiCoach && (
+              <div className="p-3 rounded-lg bg-white border border-[#E8E5DF] space-y-2 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="p-2 rounded bg-[#FAF8F5]">
+                    <span className="text-[10px] text-[#8E8B85] block">Campus Avg Rent / Buy</span>
+                    <strong className="text-[#141416]">₹{aiCoach.avgRentPrice} / ₹{aiCoach.avgBuyPrice}</strong>
+                  </div>
+                  <div className="p-2 rounded bg-[#EAF7EE]">
+                    <span className="text-[10px] text-[#107E44] block">Quick-Match Rent / Buy</span>
+                    <strong className="text-[#107E44]">₹{aiCoach.quickRentPrice} / ₹{aiCoach.quickBuyPrice}</strong>
+                  </div>
+                </div>
+                <ul className="text-[11px] text-[#5E5D59] space-y-1 list-disc pl-4">
+                  {aiCoach.tips.map((tip, i) => <li key={i}>{tip}</li>)}
+                </ul>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRentalFee(String(aiCoach.quickRentPrice));
+                    setBuyPrice(String(aiCoach.quickBuyPrice));
+                    setDeposit(String(aiCoach.suggestedDeposit));
+                  }}
+                  className="text-[11px] font-bold text-[#FF5A1F] hover:underline"
+                >
+                  Apply Quick-Match Pricing (₹{aiCoach.quickRentPrice} rent / ₹{aiCoach.quickBuyPrice} buy) →
+                </button>
+              </div>
+            )}
+          </div>
           
           {/* Title */}
           <div>
@@ -2787,6 +3037,20 @@ function ListItemModal({ currentUser, handoverSpots, onClose, onSubmit }) {
             </div>
           </div>
 
+          {/* Boost Listing Toggle */}
+          <label className="flex items-center justify-between p-3 rounded-xl bg-[#FAF8F5] border border-[#E8E5DF] cursor-pointer">
+            <div>
+              <span className="text-xs font-bold text-[#141416]">⚡ Boost Listing (Featured at Top)</span>
+              <p className="text-[11px] text-[#5E5D59]">Pin your gear at the top of matching semester & course feeds.</p>
+            </div>
+            <input
+              type="checkbox"
+              checked={isBoosted}
+              onChange={(e) => setIsBoosted(e.target.checked)}
+              className="w-4 h-4 accent-[#FF5A1F]"
+            />
+          </label>
+
           {/* Submit */}
           <div className="pt-2">
             <button 
@@ -3105,7 +3369,7 @@ function StudentLoginView({ currentUser, onLogin, onBackHome }) {
 // ==========================================================================
 // ITEM DETAIL MODAL
 // ==========================================================================
-function ItemDetailModal({ item, currentUser, onClose, onAddToCart }) {
+function ItemDetailModal({ item, currentUser, isWishlisted, onToggleWishlist, onOpenSafeChat, onClose, onAddToCart }) {
   const originalMRP = item.originalPrice || 500;
   const maxRentCap = Math.floor(originalMRP * 0.5);
   const rentalFee = item.rentalFee || item.price || 180;
@@ -3271,13 +3535,33 @@ function ItemDetailModal({ item, currentUser, onClose, onAddToCart }) {
             <span className="text-[#8E8B85]">5-min safe zone</span>
           </div>
 
-          <button 
-            onClick={() => onAddToCart(detailMode)}
-            className="w-full btn-primary !py-3 !text-sm shadow-md flex items-center justify-center gap-2"
-          >
-            <Icons.ShoppingCart className="w-4 h-4" />
-            <span>Add to Cart ({detailMode === 'rent' ? `Rent for ₹${rentalFee}` : `Buy for ₹${buyPrice}`})</span>
-          </button>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button 
+              onClick={() => onAddToCart(detailMode)}
+              className="flex-1 btn-primary !py-3 !text-sm shadow-md flex items-center justify-center gap-2"
+            >
+              <Icons.ShoppingCart className="w-4 h-4" />
+              <span>Add to Cart ({detailMode === 'rent' ? `Rent for ₹${rentalFee}` : `Buy for ₹${buyPrice}`})</span>
+            </button>
+            {onOpenSafeChat && (
+              <button
+                type="button"
+                onClick={onOpenSafeChat}
+                className="btn-secondary !py-3 !text-xs flex items-center justify-center gap-1.5"
+              >
+                <span>💬 Safe Chat</span>
+              </button>
+            )}
+            {onToggleWishlist && (
+              <button
+                type="button"
+                onClick={onToggleWishlist}
+                className="btn-secondary !py-3 !text-xs flex items-center justify-center gap-1"
+              >
+                <span>{isWishlisted ? '♥ Saved' : '♡ Save'}</span>
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -4401,7 +4685,7 @@ function CampusBotWidget({ isOpen, onToggle, unread, messages, onSendMessage, on
 // 4. Item Returned Safely action (for rentals): choice of Campus Wallet or Bank Account refund
 // 5. Item Damaged / Destroyed action (for rentals): forfeits security deposit + rental fee to seller
 // ==========================================================================
-function CampusWalletView({ currentUser, reservations, onDealAction, onTopUpWallet, onBrowse }) {
+function CampusWalletView({ currentUser, reservations, onDealAction, onTopUpWallet, onBrowse, onOpenSafeChat, showToast }) {
   const [dealTab, setDealTab] = useState('all'); // 'all', 'rentals', 'purchases', 'completed'
   const [topUpAmount, setTopUpAmount] = useState(200);
   const [customAmount, setCustomAmount] = useState('');
@@ -4416,6 +4700,8 @@ function CampusWalletView({ currentUser, reservations, onDealAction, onTopUpWall
 
   const [damageModalRes, setDamageModalRes] = useState(null);
   const [damageReason, setDamageReason] = useState('Drafting arm snapped / Screen cracked during term');
+  const [conditionModalRes, setConditionModalRes] = useState(null);
+  const [reviewModalRes, setReviewModalRes] = useState(null);
 
   const userReservations = useMemo(() => {
     if (!currentUser) return reservations;
@@ -4702,6 +4988,36 @@ function CampusWalletView({ currentUser, reservations, onDealAction, onTopUpWall
 
                   {/* Deal Right: Action Triggers */}
                   <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+
+                    {onOpenSafeChat && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenSafeChat(res)}
+                        className="btn-secondary !text-xs !py-2 !px-3 flex items-center gap-1"
+                      >
+                        <span>💬 Safe Chat</span>
+                      </button>
+                    )}
+
+                    {isRent && !isReturned && !isDamagedSettled && (
+                      <button
+                        type="button"
+                        onClick={() => setConditionModalRes(res)}
+                        className="btn-outline-accent !text-xs !py-2 !px-3 flex items-center gap-1"
+                      >
+                        <span>🔍 AI Condition Check</span>
+                      </button>
+                    )}
+
+                    {(isDelivered || isReturned) && !res.userReviewed && (
+                      <button
+                        type="button"
+                        onClick={() => setReviewModalRes(res)}
+                        className="btn-outline-accent !text-xs !py-2 !px-3 flex items-center gap-1"
+                      >
+                        <span>⭐ Rate Deal</span>
+                      </button>
+                    )}
                     
                     {/* PURCHASES: "Mark as Delivered" */}
                     {isPurchased && !isDelivered && (
@@ -5051,6 +5367,23 @@ function CampusWalletView({ currentUser, reservations, onDealAction, onTopUpWall
         </div>
       )}
 
+      {conditionModalRes && (
+        <ConditionCheckModal
+          reservation={conditionModalRes}
+          onClose={() => setConditionModalRes(null)}
+          showToast={showToast}
+        />
+      )}
+
+      {reviewModalRes && (
+        <ReviewDealModal
+          reservation={reviewModalRes}
+          currentUser={currentUser}
+          onClose={() => setReviewModalRes(null)}
+          showToast={showToast}
+        />
+      )}
+
     </div>
   );
 }
@@ -5133,6 +5466,356 @@ function HeroSection({ onGetStarted, onExplore }) {
         </div>
       </div>
     </section>
+  );
+}
+
+// ==========================================================================
+// WISHLIST & SEMESTER-END ALERTS MODAL
+// ==========================================================================
+function AlertsModal({ alerts, listings, currentUser, onCreateAlert, onRemoveAlert, onSelectListing, onClose }) {
+  const [alertQuery, setAlertQuery] = useState('');
+  const [alertCategory, setAlertCategory] = useState('Drawing/Lab Gear');
+  const [alertSemester, setAlertSemester] = useState(currentUser ? String(currentUser.semester || 1) : '1');
+
+  const submitAlert = async (e) => {
+    e.preventDefault();
+    if (!alertQuery.trim()) return;
+    await onCreateAlert({
+      title: alertQuery.trim(),
+      category: alertCategory,
+      targetSemester: alertSemester
+    });
+    setAlertQuery('');
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-content !max-w-lg p-6 space-y-5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between pb-3 border-b border-[#F0ECE4]">
+          <div>
+            <span className="badge-pill badge-accent text-[10px] font-bold uppercase">Smart Matching</span>
+            <h3 className="font-editorial text-lg font-bold text-[#141416] mt-1">Wishlist & Semester-End Alerts</h3>
+          </div>
+          <button onClick={onClose} className="text-[#8E8B85] hover:text-[#141416]"><Icons.X className="w-5 h-5" /></button>
+        </div>
+
+        <form onSubmit={submitAlert} className="p-3.5 rounded-xl bg-[#FAF8F5] border border-[#E8E5DF] space-y-3">
+          <div className="text-xs font-bold text-[#141416]">🔔 Get alerted when seniors finish exams & free up gear</div>
+          <input
+            type="text"
+            value={alertQuery}
+            onChange={(e) => setAlertQuery(e.target.value)}
+            placeholder="e.g., Mini Drafter, Casio fx-991EX, B.S. Grewal"
+            className="w-full px-3 py-2 rounded-lg border border-[#E8E5DF] bg-white text-xs font-medium focus:outline-none focus:border-[#FF5A1F]"
+            required
+          />
+          <div className="grid grid-cols-2 gap-2">
+            <select value={alertCategory} onChange={(e) => setAlertCategory(e.target.value)} className="px-3 py-2 rounded-lg border border-[#E8E5DF] bg-white text-xs font-medium">
+              <option value="Drawing/Lab Gear">Drawing/Lab Gear</option>
+              <option value="Electronics">Electronics</option>
+              <option value="Books">Books</option>
+            </select>
+            <select value={alertSemester} onChange={(e) => setAlertSemester(e.target.value)} className="px-3 py-2 rounded-lg border border-[#E8E5DF] bg-white text-xs font-medium">
+              <option value="1">Semester 1</option>
+              <option value="2">Semester 2</option>
+              <option value="3">Semester 3</option>
+              <option value="4">Semester 4</option>
+              <option value="5">Semester 5+</option>
+            </select>
+          </div>
+          <button type="submit" className="w-full btn-primary !text-xs !py-2">Subscribe to Semester-End Alert</button>
+        </form>
+
+        <div className="space-y-2 max-h-60 overflow-y-auto">
+          <h4 className="text-xs font-bold text-[#5E5D59] uppercase">Saved Wishlist & Active Alerts ({alerts.length})</h4>
+          {alerts.length === 0 ? (
+            <p className="text-xs text-[#8E8B85] py-4 text-center">No saved items or alerts yet. Tap ♡ on any gear card or add an alert above.</p>
+          ) : alerts.map((al) => {
+            const matchedItem = al.listingId ? listings.find(l => l.id === al.listingId) : null;
+            return (
+              <div key={al.id} className="p-3 rounded-lg bg-white border border-[#E8E5DF] flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <div className="font-bold text-[#141416]">{al.title}</div>
+                  <div className="text-[11px] text-[#5E5D59]">
+                    {al.alertType === 'wishlist' ? '♥ Saved in Wishlist' : '🔔 Semester-End Alert'} • {al.category} • Sem {al.targetSemester}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {matchedItem && (
+                    <button type="button" onClick={() => onSelectListing(matchedItem)} className="text-[11px] font-bold text-[#FF5A1F] hover:underline">
+                      View
+                    </button>
+                  )}
+                  <button type="button" onClick={() => onRemoveAlert(al.id)} className="text-[11px] text-[#8E8B85] hover:text-[#B42318]">
+                    Remove
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================================================
+// AI SAFE CHAT MODAL (Spots contact-sharing & scam patterns)
+// ==========================================================================
+function SafeChatModal({ context, currentUser, onClose }) {
+  const [messages, setMessages] = useState([]);
+  const [input, setInput] = useState('');
+  const [safetyWarning, setSafetyWarning] = useState(null);
+
+  useEffect(() => {
+    fetch(`/api/messages?contextId=${encodeURIComponent(context.contextId)}`)
+      .then(r => r.ok ? r.json() : { messages: [] })
+      .then(data => setMessages(data.messages || []))
+      .catch(() => {});
+  }, [context.contextId]);
+
+  const sendMessage = async (e) => {
+    e.preventDefault();
+    if (!input.trim()) return;
+    const res = await fetch('/api/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contextId: context.contextId,
+        orderId: context.orderId || null,
+        senderId: currentUser ? (currentUser.studentId || currentUser.id) : 'CSE-2026-1042',
+        senderName: currentUser ? currentUser.name : 'Campus Student',
+        content: input.trim()
+      })
+    });
+    if (res.ok) {
+      const json = await res.json();
+      setMessages(prev => [...prev, json.message]);
+      setSafetyWarning(json.safetyAlert && json.safetyAlert.flagged ? json.safetyAlert : null);
+      setInput('');
+    }
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-content !max-w-lg p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between pb-3 border-b border-[#F0ECE4]">
+          <div>
+            <span className="badge-pill bg-[#EAF7EE] text-[#107E44] text-[10px] font-bold">🛡️ AI Safe Chat Guard</span>
+            <h3 className="font-editorial text-base font-bold text-[#141416] mt-1">{context.title}</h3>
+            <p className="text-[11px] text-[#5E5D59]">Chatting with {context.peerName || 'Verified Peer'}</p>
+          </div>
+          <button onClick={onClose} className="text-[#8E8B85] hover:text-[#141416]"><Icons.X className="w-5 h-5" /></button>
+        </div>
+
+        {safetyWarning && (
+          <div className="p-3 rounded-xl bg-[#FEF3F2] border border-[#FDA29B] text-xs text-[#B42318] space-y-1">
+            <div className="font-bold">⚠️ AI Safe Chat Alert ({safetyWarning.riskLevel.toUpperCase()}):</div>
+            <p>{safetyWarning.reasons.join(' • ')}</p>
+            <p className="text-[11px]">{safetyWarning.advice}</p>
+          </div>
+        )}
+
+        <div className="space-y-2 max-h-64 overflow-y-auto p-3 rounded-xl bg-[#FAF8F5] border border-[#E8E5DF]">
+          {messages.length === 0 ? (
+            <p className="text-xs text-[#8E8B85] text-center py-6">Start a protected campus chat. AI monitors for phone numbers, WhatsApp, and off-platform payment scams.</p>
+          ) : messages.map((m) => (
+            <div key={m.id} className={`p-2.5 rounded-lg text-xs border ${m.safetyAlert && m.safetyAlert.flagged ? 'bg-[#FEF3F2] border-[#FDA29B]' : 'bg-white border-[#E8E5DF]'}`}>
+              <div className="flex items-center justify-between text-[10px] text-[#8E8B85] mb-1">
+                <strong className="text-[#141416]">{m.senderName}</strong>
+                <span>{new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+              </div>
+              <p className="text-[#141416]">{m.content}</p>
+              {m.safetyAlert && m.safetyAlert.flagged && (
+                <div className="mt-1 text-[10px] font-bold text-[#B42318]">
+                  ⚠️ Flagged: {m.safetyAlert.reasons.join(', ')}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        <form onSubmit={sendMessage} className="flex gap-2">
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Coordinate handover spot or ask about gear condition..."
+            className="flex-1 px-3 py-2 rounded-lg border border-[#E8E5DF] text-xs focus:outline-none focus:border-[#FF5A1F]"
+          />
+          <button type="submit" className="btn-primary !text-xs !py-2 !px-4">Send</button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ==========================================================================
+// AI CONDITION CHECK MODAL (Handover vs Return Photo Comparison)
+// ==========================================================================
+function ConditionCheckModal({ reservation, onClose, showToast }) {
+  const [handoverPhoto, setHandoverPhoto] = useState(reservation.handoverPhoto || '');
+  const [returnPhoto, setReturnPhoto] = useState(reservation.returnPhoto || '');
+  const [notes, setNotes] = useState('');
+  const [report, setReport] = useState(reservation.conditionCheck || null);
+  const [checking, setChecking] = useState(false);
+
+  const readPhoto = (file, setter) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => setter(e.target.result);
+    reader.readAsDataURL(file);
+  };
+
+  const runCheck = async (e) => {
+    e.preventDefault();
+    setChecking(true);
+    try {
+      const res = await fetch('/api/ai/condition-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reservationId: reservation.id,
+          handoverPhoto,
+          returnPhoto,
+          notes
+        })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setReport(data);
+        if (showToast) showToast('AI Condition Check completed!');
+      }
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-content !max-w-lg p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between pb-3 border-b border-[#F0ECE4]">
+          <div>
+            <span className="badge-pill badge-accent text-[10px] font-bold">🔍 AI Condition Check</span>
+            <h3 className="font-editorial text-lg font-bold text-[#141416] mt-1">{reservation.listingTitle}</h3>
+          </div>
+          <button onClick={onClose} className="text-[#8E8B85] hover:text-[#141416]"><Icons.X className="w-5 h-5" /></button>
+        </div>
+
+        <form onSubmit={runCheck} className="space-y-3">
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <label className="p-3 rounded-xl border border-dashed border-[#D5D1C7] bg-[#FAF8F5] text-center cursor-pointer hover:border-[#FF5A1F]">
+              <span className="font-bold block mb-1">1. Handover Photo</span>
+              {handoverPhoto ? <img src={handoverPhoto} alt="Handover" className="w-full h-24 object-cover rounded-lg" /> : <span className="text-[11px] text-[#5E5D59]">Upload Handover Photo</span>}
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => readPhoto(e.target.files[0], setHandoverPhoto)} />
+            </label>
+            <label className="p-3 rounded-xl border border-dashed border-[#D5D1C7] bg-[#FAF8F5] text-center cursor-pointer hover:border-[#FF5A1F]">
+              <span className="font-bold block mb-1">2. Return Photo</span>
+              {returnPhoto ? <img src={returnPhoto} alt="Return" className="w-full h-24 object-cover rounded-lg" /> : <span className="text-[11px] text-[#5E5D59]">Upload Return Photo</span>}
+              <input type="file" accept="image/*" className="hidden" onChange={(e) => readPhoto(e.target.files[0], setReturnPhoto)} />
+            </label>
+          </div>
+
+          <input
+            type="text"
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Optional inspection note (e.g., all keys working, or minor scratch)..."
+            className="w-full px-3 py-2 rounded-lg border border-[#E8E5DF] text-xs focus:outline-none focus:border-[#FF5A1F]"
+          />
+
+          <button type="submit" disabled={checking} className="w-full btn-primary !text-xs !py-2.5">
+            {checking ? 'Comparing Handover vs Return...' : 'Compare Photos & Settle Fairly'}
+          </button>
+        </form>
+
+        {report && (
+          <div className={`p-3.5 rounded-xl border text-xs space-y-1.5 ${report.suggestedDeduction > 0 ? 'bg-[#FFF5F5] border-[#FDA29B]' : 'bg-[#EAF7EE] border-[#BCE7C8]'}`}>
+            <div className="flex items-center justify-between font-bold">
+              <span>{report.verdict}</span>
+              <span>Match: {report.matchScore}%</span>
+            </div>
+            <p className="text-[11px] text-[#141416]">{report.summary}</p>
+            <div className="pt-1 font-bold text-[#107E44]">
+              Recommended Deposit Refund: ₹{report.recommendedRefund} (Deduction: ₹{report.suggestedDeduction})
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ==========================================================================
+// REVIEW DEAL MODAL (Complete loop: list, match, reserve, hand over, return, rate)
+// ==========================================================================
+function ReviewDealModal({ reservation, currentUser, onClose, showToast }) {
+  const [rating, setRating] = useState(5);
+  const [comment, setComment] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const submitReview = async (e) => {
+    e.preventDefault();
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: reservation.id,
+          listingTitle: reservation.listingTitle,
+          reviewerId: currentUser ? (currentUser.studentId || currentUser.id) : reservation.borrowerId,
+          reviewerName: currentUser ? currentUser.name : reservation.borrowerName,
+          revieweeId: reservation.lenderId,
+          targetName: reservation.lenderName,
+          rating,
+          comment
+        })
+      });
+      if (res.ok) {
+        reservation.userReviewed = true;
+        if (showToast) showToast('Thanks! Your verified campus review has been published.');
+        onClose();
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-content !max-w-md p-6 space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between pb-3 border-b border-[#F0ECE4]">
+          <h3 className="font-editorial text-lg font-bold text-[#141416]">Rate Your Campus Deal</h3>
+          <button onClick={onClose} className="text-[#8E8B85] hover:text-[#141416]"><Icons.X className="w-5 h-5" /></button>
+        </div>
+        <form onSubmit={submitReview} className="space-y-3 text-xs">
+          <div className="font-bold text-[#141416]">{reservation.listingTitle} • {reservation.lenderName}</div>
+          <div className="flex items-center gap-2">
+            {[1, 2, 3, 4, 5].map(star => (
+              <button
+                key={star}
+                type="button"
+                onClick={() => setRating(star)}
+                className={`px-3 py-1.5 rounded-lg border font-bold ${rating >= star ? 'bg-[#FF5A1F] text-white border-[#FF5A1F]' : 'bg-white text-[#5E5D59] border-[#E8E5DF]'}`}
+              >
+                {star} ★
+              </button>
+            ))}
+          </div>
+          <textarea
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+            rows={3}
+            placeholder="Share how the handover, gear condition, and deposit process went..."
+            className="w-full px-3 py-2 rounded-lg border border-[#E8E5DF] focus:outline-none focus:border-[#FF5A1F]"
+          />
+          <button type="submit" disabled={submitting} className="w-full btn-primary !text-xs !py-2.5">
+            {submitting ? 'Submitting...' : 'Submit Verified Review'}
+          </button>
+        </form>
+      </div>
+    </div>
   );
 }
 
